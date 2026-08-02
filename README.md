@@ -1,2 +1,2 @@
-流年的主页喵
+流年的主页
 https://liunianhomepage.pages.dev/
