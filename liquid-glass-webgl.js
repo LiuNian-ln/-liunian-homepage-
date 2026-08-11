@@ -3,7 +3,8 @@
 
   const root = document.documentElement;
   const params = new URLSearchParams(window.location.search);
-  const desktopGlass = window.matchMedia("(min-width: 861px) and (hover: hover) and (pointer: fine)");
+  const glassViewport = window.matchMedia("(min-width: 1px)");
+  const mobileViewport = window.matchMedia("(max-width: 860px)");
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const saveData = Boolean(navigator.connection && navigator.connection.saveData);
   const addMediaListener = (query, listener) => {
@@ -17,7 +18,7 @@
 
   if (
     params.get("glass") === "off" ||
-    !desktopGlass.matches ||
+    !glassViewport.matches ||
     reducedMotion.matches ||
     saveData ||
     !("WebGL2RenderingContext" in window)
@@ -42,32 +43,36 @@
     if (element.classList.contains("message-item")) {
       return {
         radius: 13,
-        refraction: 4.5,
+        refraction: 5.6,
         edge: 10,
         dispersion: 0.62,
-        tint: 0.048,
+        tint: 0.05,
         highlight: 0.76,
         // 轻微 mipmap 模糊：只柔化背景细节，不做成厚重磨砂玻璃。
-        blurLod: 0.68,
-        bodyOpacity: 1
+        blurLod: 0.5,
+        bodyOpacity: 0
       };
     }
 
-    const radius = element.classList.contains("hero-terminal") ? 24
+    const isTerminal = element.classList.contains("hero-terminal");
+    const isPetStage = element.classList.contains("pet-stage");
+    const isPetCopy = element.classList.contains("pet-copy");
+    const isProjectCard = element.classList.contains("project-card");
+    const radius = isTerminal ? 24
       : element.classList.contains("quote") ? 12
       : element.matches(".guestbook-form, .message-stream") ? 18
       : 16;
 
     return {
       radius,
-      refraction: element.classList.contains("pet-stage") ? 7.5 : 6.2,
-      edge: element.classList.contains("pet-stage") ? 16 : 14,
+      refraction: isTerminal ? 5.2 : isPetStage ? 9.4 : 8.2,
+      edge: isPetStage ? 16 : 14,
       dispersion: 0.86,
       tint: 0.064,
-      highlight: element.classList.contains("pet-stage") ? 1.02 : 0.9,
+      highlight: isPetStage ? 1.02 : 0.9,
       // 轻微 mipmap 模糊：保留背景颜色、光影和可辨识的画面内容。
-      blurLod: 0.90,
-      bodyOpacity: 0.11
+      blurLod: isTerminal ? 0.13 : isPetStage ? 0.84 : isPetCopy ? 1.04 : isProjectCard ? 1.2 : 0.96,
+      bodyOpacity: isTerminal ? 0.42 : 1
     };
   };
 
@@ -82,13 +87,15 @@
     if (shell) {
       items.push(surfaceFor(shell, {
         radius: 30,
-        refraction: 11,
-        edge: 26,
-        dispersion: 1.15,
-        tint: 0.105,
-        highlight: 1.0,
-        blurLod: 0.78,
-        bodyOpacity: 0.13
+        // The shell is a clear lens: visual depth comes from rim refraction,
+        // not a soft, full-card blur.
+        refraction: 15,
+        edge: 32,
+        dispersion: 1.18,
+        tint: 0.075,
+        highlight: 1.22,
+        blurLod: 0.60,
+        bodyOpacity: 0.075
       }));
     }
 
@@ -99,8 +106,8 @@
     if (navigation) {
       items.push(surfaceFor(navigation, {
         radius: 999,
-        refraction: 8,
-        edge: 18,
+        refraction: 10.5,
+        edge: 20,
         dispersion: 1.35,
         tint: 0.08,
         highlight: 1.16,
@@ -154,6 +161,7 @@ uniform sampler2D uBackground;
 uniform vec2 uResolution;
 uniform vec2 uBackgroundSize;
 uniform vec2 uPointer;
+uniform vec2 uPointerLocal;
 uniform float uRadius;
 uniform float uRefraction;
 uniform float uEdgeThickness;
@@ -196,13 +204,29 @@ void main() {
   if (finalAlpha <= 0.002) discard;
 
   float lens = edge * edge * (3.0 - 2.0 * edge);
-  vec2 refractedPixel = gl_FragCoord.xy - normal * uRefraction * lens;
+  // A real rounded pane bends light more strongly at its corners than on a
+  // straight edge. Keep this subtle so it reads as glass, not a water ripple.
+  vec2 normalizedLocal = vLocalPx / max(vHalfSize, vec2(1.0));
+  float cornerBias = smoothstep(0.72, 1.25, length(normalizedLocal));
+  float refractiveLens = lens * (1.0 + cornerBias * 0.14);
+  // The middle of the surface remains steady. Toward the rim, pointer movement
+  // introduces a shallow, lens-like shift in addition to the normal refraction.
+  // This makes the artwork feel as if it is moving behind a real curved pane.
+  vec2 pointerDirection = clamp(
+    uPointerLocal / max(vHalfSize, vec2(1.0)),
+    vec2(-1.0),
+    vec2(1.0)
+  );
+  float pointerDistance = length(pointerDirection);
+  vec2 pointerShift = pointerDirection * uRefraction * 0.20
+    * refractiveLens * (0.55 + 0.20 * smoothstep(0.0, 1.1, pointerDistance));
+  vec2 refractedPixel = gl_FragCoord.xy - normal * uRefraction * refractiveLens + pointerShift;
 
   vec2 baseUv = coverUv(gl_FragCoord.xy);
   vec3 baseColor = textureLod(uBackground, baseUv, uBlurLod).rgb;
   vec3 color = baseColor;
 
-  vec2 dispersionOffset = normal * uDispersion * lens;
+  vec2 dispersionOffset = normal * uDispersion * refractiveLens;
   float red = textureLod(uBackground, coverUv(refractedPixel + dispersionOffset), uBlurLod).r;
   float green = textureLod(uBackground, coverUv(refractedPixel), uBlurLod).g;
   float blue = textureLod(uBackground, coverUv(refractedPixel - dispersionOffset), uBlurLod).b;
@@ -267,14 +291,17 @@ void main() {
       this.loadGeneration = 0;
       this.pendingFrame = null;
       this.lastFrameTime = 0;
-      this.minimumFrameInterval = 1000 / 30;
+      this.minimumFrameInterval = mobileViewport.matches ? 1000 / 24 : 1000 / 30;
       this.needsResize = true;
       this.pointerX = window.innerWidth * 0.5;
       this.pointerY = window.innerHeight * 0.15;
 
       const cores = navigator.hardwareConcurrency || 8;
       const memory = navigator.deviceMemory || 8;
-      this.baseRenderScale = cores <= 4 || memory <= 4 ? 0.48 : 0.64;
+      this.baseRenderScale = mobileViewport.matches
+        ? 0.40
+        : cores <= 4 || memory <= 4 ? 0.48 : 0.64;
+      this.backgroundSource = null;
 
       this.onPointerMove = this.onPointerMove.bind(this);
       this.onScroll = this.onScroll.bind(this);
@@ -367,6 +394,7 @@ void main() {
         background: gl.getUniformLocation(program, "uBackground"),
         backgroundSize: gl.getUniformLocation(program, "uBackgroundSize"),
         pointer: gl.getUniformLocation(program, "uPointer"),
+        pointerLocal: gl.getUniformLocation(program, "uPointerLocal"),
         radius: gl.getUniformLocation(program, "uRadius"),
         refraction: gl.getUniformLocation(program, "uRefraction"),
         edgeThickness: gl.getUniformLocation(program, "uEdgeThickness"),
@@ -383,7 +411,8 @@ void main() {
       window.addEventListener("scroll", this.onScroll, { passive: true });
       window.addEventListener("resize", this.onResize, { passive: true });
       document.addEventListener("visibilitychange", this.onVisibilityChange);
-      addMediaListener(desktopGlass, this.onMediaChange);
+      addMediaListener(glassViewport, this.onMediaChange);
+      addMediaListener(mobileViewport, this.onMediaChange);
       addMediaListener(reducedMotion, this.onMediaChange);
 
       if ("ResizeObserver" in window) {
@@ -456,7 +485,10 @@ void main() {
       const generation = ++this.loadGeneration;
       const image = new Image();
       image.decoding = "async";
-      image.src = "assets/pastel-homepage-background.webp";
+      const source = mobileViewport.matches
+        ? "assets/pastel-homepage-background-mobile.webp"
+        : "assets/pastel-homepage-background.webp";
+      image.src = source;
 
       if (typeof image.decode === "function") {
         await image.decode();
@@ -477,9 +509,10 @@ void main() {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
       gl.generateMipmap(gl.TEXTURE_2D);
       this.backgroundSize = [image.naturalWidth, image.naturalHeight];
+      this.backgroundSource = source;
       this.textureReady = true;
       this.loading = false;
-      const shouldShow = this.active && desktopGlass.matches && !reducedMotion.matches;
+      const shouldShow = this.active && glassViewport.matches && !reducedMotion.matches;
       root.classList.toggle("webgl-liquid-ready", shouldShow);
       root.dataset.liquidGlass = shouldShow ? "webgl" : "css";
       this.canvas.dataset.renderScale = String(this.baseRenderScale);
@@ -548,7 +581,7 @@ void main() {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.texture);
 
-      gl.uniform1i(this.uniforms.background, 0);
+        gl.uniform1i(this.uniforms.background, 0);
       gl.uniform2f(this.uniforms.resolution, width, height);
       gl.uniform2f(this.uniforms.backgroundSize, this.backgroundSize[0], this.backgroundSize[1]);
       gl.uniform2f(
@@ -580,6 +613,11 @@ void main() {
         gl.uniform4f(this.uniforms.rect, x, y, rectWidth, rectHeight);
         gl.uniform1f(this.uniforms.radius, surface.radius * scale);
         gl.uniform1f(this.uniforms.refraction, surface.refraction * scale);
+        gl.uniform2f(
+          this.uniforms.pointerLocal,
+          this.pointerX * this.scaleX - (x + rectWidth * 0.5),
+          (window.innerHeight - this.pointerY) * this.scaleY - (y + rectHeight * 0.5)
+        );
         gl.uniform1f(this.uniforms.edgeThickness, surface.edge * scale);
         gl.uniform1f(this.uniforms.dispersion, surface.dispersion * scale);
         gl.uniform1f(this.uniforms.tint, surface.tint);
@@ -593,6 +631,7 @@ void main() {
     }
 
     onPointerMove(event) {
+      if (mobileViewport.matches) return;
       this.pointerX = event.clientX;
       this.pointerY = event.clientY;
       this.requestRender();
@@ -612,12 +651,20 @@ void main() {
 
     onMediaChange() {
       if (this.destroyed || this.failed) return;
-      const shouldRun = desktopGlass.matches && !reducedMotion.matches;
+      const shouldRun = glassViewport.matches && !reducedMotion.matches;
       this.active = shouldRun;
       this.canvas.hidden = !shouldRun;
       root.classList.toggle("webgl-liquid-ready", shouldRun && this.textureReady);
       root.dataset.liquidGlass = shouldRun && this.textureReady ? "webgl" : "css";
-      if (shouldRun && this.textureReady) this.requestRender(true);
+      this.minimumFrameInterval = mobileViewport.matches ? 1000 / 24 : 1000 / 30;
+      this.baseRenderScale = mobileViewport.matches ? 0.40 : (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4 ? 0.48 : 0.64;
+      const nextSource = mobileViewport.matches
+        ? "assets/pastel-homepage-background-mobile.webp"
+        : "assets/pastel-homepage-background.webp";
+      if (shouldRun && this.backgroundSource !== nextSource && !this.loading) {
+        this.textureReady = false;
+        this.loadBackground().catch(() => this.fallback());
+      } else if (shouldRun && this.textureReady) this.requestRender(true);
       else if (shouldRun && !this.loading) this.loadBackground().catch(() => this.fallback());
     }
 
@@ -657,7 +704,8 @@ void main() {
       window.removeEventListener("scroll", this.onScroll);
       window.removeEventListener("resize", this.onResize);
       document.removeEventListener("visibilitychange", this.onVisibilityChange);
-      removeMediaListener(desktopGlass, this.onMediaChange);
+      removeMediaListener(glassViewport, this.onMediaChange);
+      removeMediaListener(mobileViewport, this.onMediaChange);
       removeMediaListener(reducedMotion, this.onMediaChange);
       if (this.resizeObserver) this.resizeObserver.disconnect();
       if (this.intersectionObserver) this.intersectionObserver.disconnect();
